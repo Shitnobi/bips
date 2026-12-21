@@ -1,7 +1,7 @@
 <pre>
   BIP: ?
   Layer: Applications
-  Title: Canonical Tree Template Ordering for P2MR Wallet Compositions
+  Title: Canonical Tree Template Ordering for Hashstone P2MR Wallets
   Author: Shinobi <Shitnobi@users.noreply.github.com>
   Status: Draft
   Type: Specification
@@ -15,51 +15,59 @@
 ===Abstract===
 
 This document defines a canonical ordering and tree-construction scheme for
-[[bip-0360.mediawiki|BIP 360]] Pay-to-Merkle-Root (P2MR) script trees. It is a
-companion to wallet export, PSBT index, Hashstone, and P2MR-PQC profile
-documents, which describe how a device reconstructs a tree from an address
-index. Those documents need a deterministic answer to two questions:
+[[bip-0360.mediawiki|BIP 360]] Pay-to-Merkle-Root (P2MR) script trees built with
+[[#references|Hashstone]]. It is a companion to the Hashstone watch-only
+address-export and address-indexed PSBT document, which reconstructs a tree
+from an index. That document needs a deterministic answer to two questions:
 
-# In what order are leaves placed in the tree, and at what depths?
-# In what order are keys placed within a leaf script?
+# In what order are Hashstone leaves placed in the P2MR tree, and at what
+  depths?
+# In what order are Hashstone keys placed inside a leaf script?
 
-This BIP specifies a single answer. Leaves are sorted by their canonical spend
-cost, so cheaper spending paths occupy shorter Merkle paths. Keys are sorted by
-key type, then by public key bytes. Hybrid keys, single-signature leaves,
-composite/AND leaves, k-of-n threshold leaves, and custom script extensions all
-have defined sort keys. Composition (OR, AND, threshold, single, hybrid) is
-normalized before sorting so that the order in which a wallet supplies its
-spending conditions does not change the resulting tree or address.
+This BIP gives one answer using only Hashstone primitives. Hashstone leaves are
+tapscript leaf version <code>0xc0</code> scripts with three key types:
+secp256k1 (<code>OP_CHECKSIG*</code>), secp521r1/521r (66-byte
+<code>OP_CHECKSIG*</code> keys), and SHRINCS (<code>OP_CHECKSHRINCS*</code>).
+Hashstone has no combined key type: combinations are written as ordinary
+script, using chain, threshold, and separate-leaf compositions.
+
+Leaves are sorted by canonical spend cost so that cheaper Hashstone spends
+occupy shorter Merkle paths. Keys are sorted by key type, then by public key
+bytes. Script-level hybrids—chains and thresholds that mix Hashstone key
+types—are ordered by the same rules. Composition (OR, chain/AND, k-of-n
+threshold, single, and custom scripts) is normalized before sorting so the
+order in which a wallet supplies its conditions cannot change the tree or its
+address.
 
 ===Motivation===
 
-A P2MR address is a hash of a script tree. If a wallet or signing device builds
-that tree from a high-level composition such as:
+A P2MR address commits to a script tree. A Hashstone wallet may compose the
+three Hashstone key types in many ways:
 
-* a single secp256k1 leaf and a SHRINCS fallback leaf;
-* a 2-of-3 multisig leaf over secp256k1, secp521r1, and SHRINCS keys plus a
-  single-key recovery leaf;
-* a hybrid key leaf and an ECC backup leaf;
-* all three schemes as independent leaves, or as one composite leaf;
+* a single secp256k1 key leaf and a single SHRINCS fallback leaf;
+* a single 521r leaf and a single SHRINCS leaf;
+* a chain leaf requiring both secp256k1 and 521r signatures, with a SHRINCS
+  fallback leaf;
+* a chain leaf requiring secp256k1 and SHRINCS, or 521r and SHRINCS;
+* a k-of-n multisig leaf mixing secp256k1, 521r, and SHRINCS keys;
+* a custom leaf with a timelock or other Hashstone script around any of these
+  key types.
 
-then two implementations that receive the same conditions in different order,
-or that encode hybrid keys with different component orders, will produce
-different leaf ordinals, control blocks, roots, and addresses unless the
-ordering is fixed. This also affects PSBT path selectors and watch records,
-which refer to leaves by ordinal.
+Two wallets that receive the same composition in different order, or that put
+the same-type multisig keys in signer order, otherwise produce different leaf
+ordinals, scripts, roots, and addresses. This BIP removes that ambiguity.
 
-A canonical ordering gives three useful properties:
+A canonical ordering gives three properties:
 
-* '''Cheapest spends get the shortest paths.''' A single-key secp256k1 leaf
-  has a much smaller witness than a SHRINCS leaf. It receives a shorter control
-  block, lowering its fee when it is used. Expensive leaves are grouped into
+* '''Cheapest spends get the shortest paths.''' A single secp256k1 leaf has a
+  much smaller witness than a SHRINCS leaf. It receives a shorter control block,
+  lowering its fee when it is spent. Expensive Hashstone leaves are grouped in
   deeper pairs.
-* '''Composition is order-independent.''' A wallet may pass leaves, keys, or
-  threshold participants in any order. Normalization and sorting produce one
-  canonical template and one root.
-* '''Profiles and PSBT selectors are unambiguous.''' Canonical leaf ordinals
-  are stable across devices and wallet implementations, and custom scripts can
-  opt into the same ordering through extensions.
+* '''Composition is order-independent.''' Wallet input order for leaves, chain
+  keys, and threshold participants is discarded by normalization and sorting.
+* '''Profiles and PSBT selectors are unambiguous.''' Canonical leaf ordinals are
+  stable across devices and wallets, and custom Hashstone scripts can
+  participate in the same ordering through extensions.
 
 ===Conventions===
 
@@ -69,89 +77,122 @@ A canonical ordering gives three useful properties:
   <code>hash<sub>TapBranch</sub></code> are the tagged hashes of
   [[bip-0341.mediawiki|BIP 341]].
 * <code>compact_size(n)</code> is the CompactSize encoding of BIP 174.
-* A ''leaf'' is a single script in the P2MR script tree.
-* A ''key slot'' is one logical key position in a leaf. A hybrid key is one key
-  slot whose key type contains several signature schemes. A chain or threshold
-  with separate ECC and SHRINCS checks has one key slot per check.
+* A ''leaf'' is a single Hashstone script in the P2MR script tree. All Hashstone
+  leaves use tapscript leaf version <code>0xc0</code>.
+* A ''key slot'' is one logical key position checked by a Hashstone opcode.
+  Hashstone combinations are script compositions of multiple key slots, not a
+  single combined key type.
 * A ''template'' is the key-type-level composition before concrete public key
   bytes are filled in. Once keys are resolved from a seed/index or supplied by
   cosigners, the template becomes a concrete leaf list with concrete scripts.
-* Key type masks follow the bitmask scheme numbering used by the P2MR-PQC
-  design: bit <code>0x01</code> = SHRINCS, bit <code>0x02</code> = secp521r1,
-  bit <code>0x04</code> = secp256k1. A single key type is a one-bit mask; a
-  hybrid key type is the bitwise OR of its component schemes (for example
-  <code>0x05</code> = SHRINCS + secp256k1).
-* Hashstone leaf version <code>0xc0</code> tapscript, P2MR-PQC leaf versions
-  <code>0xc2</code>/<code>0xc4</code>, and any later P2MR leaf version may use
-  this ordering. The ordering operates on abstract leaf templates and key
-  types; each leaf dialect maps them to its own script bytes.
+* Hashstone's consensus rules for P2MR, the SHRINCS opcodes, and the 521r
+  <code>OP_CHECKSIG*</code> overload are normative. This BIP defines only the
+  canonical ordering of Hashstone templates.
 
 ==Specification==
 
-===Key type identifiers and ranks===
+===Hashstone key types===
 
-Every key slot has a key type mask in the set below. The rank is the canonical
-ordering of key types. It is a deterministic ordering constant, not a fee
-quote. Single-scheme types and all non-empty hybrid combinations are included:
+Hashstone has exactly three key types. The ordering type code and rank are
+defined by this BIP; they are template identifiers, not script bytes:
 
 {| class="wikitable"
 |-
-! Mask
-! Name
-! Components (canonical order)
+! Type code
+! Key type
+! Public key
+! Hashstone check opcodes
 ! Ordering size <code>S</code>
 ! Rank
 |-
-| <code>0x04</code> || secp256k1 || K1 || 66 || 1
+| <code>0x01</code> || secp256k1 || 32-byte x-only key ||
+  <code>OP_CHECKSIG</code>, <code>OP_CHECKSIGVERIFY</code>,
+  <code>OP_CHECKSIGADD</code> || 66 || 1
 |-
-| <code>0x02</code> || secp521r1 || 521 || 134 || 2
+| <code>0x02</code> || secp521r1 (521r) || 66-byte x-only key ||
+  <code>OP_CHECKSIG</code>, <code>OP_CHECKSIGVERIFY</code>,
+  <code>OP_CHECKSIGADD</code> (Hashstone key-size overload) || 134 || 2
 |-
-| <code>0x06</code> || secp256k1 + secp521r1 || K1, 521 || 200 || 3
-|-
-| <code>0x01</code> || SHRINCS || SH || 5781 || 4
-|-
-| <code>0x05</code> || secp256k1 + SHRINCS || K1, SH || 5847 || 5
-|-
-| <code>0x03</code> || secp521r1 + SHRINCS || 521, SH || 5915 || 6
-|-
-| <code>0x07</code> || secp256k1 + secp521r1 + SHRINCS || K1, 521, SH || 5980 || 7
+| <code>0x03</code> || SHRINCS || 48-byte bare key ||
+  <code>OP_CHECKSHRINCS</code>, <code>OP_CHECKSHRINCSVERIFY</code>,
+  <code>OP_CHECKSHRINCSADD</code> || 5781 || 3
 |}
 
+The key type is selected by Hashstone's script rules: a 32-byte key under
+<code>OP_CHECKSIG*</code> is secp256k1, a 66-byte key under
+<code>OP_CHECKSIG*</code> is 521r, and a 48-byte key under
+<code>OP_CHECKSHRINCS*</code> is SHRINCS. SHRINCS signatures use
+<em>key_version</em> <code>0x03</code> and context
+<code>"bitcoin/tapscript"</code> with an optional hash-type byte; scripts
+containing <code>OP_CHECKSHRINCS*</code> use Hashstone's 6,000-byte element and
+push limit.
+
 The ordering size <code>S</code> is in witness bytes including the maximum
-signature element length and its CompactSize length prefix. It uses
-worst-case/stateless SHRINCS and the larger of the published 521r signature
-encodings, so small specification differences (for example a one-byte hash-type
-ambiguity) CANNOT change the rank. Implementations MUST use these fixed values
-for ordering, even if a leaf dialect uses slightly different signature lengths
-for fee estimation. An extension that defines a new key type MUST assign it a
-rank and size in its registration.
+signature element length and its CompactSize length prefix. It is a fixed
+ordering constant, not a fee estimate. It uses worst-case stateless SHRINCS
+(5,777 bytes plus optional hash-type byte and a 3-byte length prefix) and
+Hashstone's 521r signature encoding (66-byte public key; the larger of the
+published signature sizes is used so a one-byte specification detail cannot
+change the rank). Implementations MUST use these fixed values for ordering even
+when their fee estimator computes exact sizes from the active
+<code>OP_CHECKSHRINCS</code> stateful/stateless length.
 
-'''Component order in a hybrid key.''' The components of a hybrid key are
-listed in ascending component rank: secp256k1, then secp521r1, then SHRINCS.
-This is also the weakest-to-strongest signature ordering used by sequential
-combiners: each stronger signature covers the message and the weaker signatures
-before it. A leaf dialect whose wire encoding places key bytes in another order
-(for example SHRINCS first) MUST map from this canonical component set to its
-required wire order at script construction. The canonical set, not the wire
-layout, is used for sorting.
+===Key ordering===
 
-'''Key sort order.''' Within a leaf, keys are sorted ascending by:
+'''Key sort order.''' Within any leaf, key slots are sorted ascending by:
 
-# key type rank (table above);
-# for keys of the same key type, the canonical public key material in
-  lexicographic ascending byte order:
-   * single-scheme key: its serialized x-only public key bytes (32, 66, or 48
-     bytes);
-   * hybrid key: the tuple of its component public key bytes in canonical
-     component order (K1, 521, SH), compared element by element.
+# key type rank (secp256k1, then 521r, then SHRINCS);
+# for keys of the same key type, the serialized public key bytes in
+  lexicographic ascending byte order (32-byte x-only secp256k1, 66-byte x-only
+  521r, or 48-byte SHRINCS key).
 
-If two key slots in one leaf have the same key type and identical key material,
-the template is invalid and MUST be rejected as ambiguous. Keys of different
+Two key slots in one leaf with the same key type and identical key material are
+duplicates and the template MUST be rejected as ambiguous. Keys of different
 types are never compared by raw bytes; type rank always comes first.
 
-===Leaf kinds and canonical script realization===
+Because Hashstone has no combined key type, every combination is a list of
+independent key slots ordered by this rule:
 
-A leaf has a kind and a key list. The following kinds are defined:
+{| class="wikitable"
+|-
+! Key type combination
+! Canonical key order
+|-
+| secp256k1 only || secp256k1
+|-
+| 521r only || 521r
+|-
+| SHRINCS only || SHRINCS
+|-
+| secp256k1 + 521r || secp256k1, 521r
+|-
+| secp256k1 + SHRINCS || secp256k1, SHRINCS
+|-
+| 521r + SHRINCS || 521r, SHRINCS
+|-
+| secp256k1 + 521r + SHRINCS || secp256k1, 521r, SHRINCS
+|}
+
+This single order applies to mixed chain leaves, mixed threshold multisig
+leaves, and tie-breaks of leaves with different key types. For example:
+
+* a chain requiring secp256k1 and 521r sorts the secp256k1 slot first;
+  its script is <code>&lt;pk_K1&gt; OP_CHECKSIGVERIFY &lt;pk_521&gt;
+  OP_CHECKSIG</code>;
+* a chain requiring secp256k1 and SHRINCS sorts secp256k1 first; its script is
+  <code>&lt;pk_K1&gt; OP_CHECKSIGVERIFY &lt;pk_SH&gt;
+  OP_CHECKSHRINCS</code>;
+* a 2-of-3 threshold supplied as [SHRINCS, 521r, secp256k1] sorts its key
+  slots to [secp256k1, 521r, SHRINCS] before the threshold script is built.
+
+These are script-level hybrids: Hashstone has no encoded hybrid key or combined
+signature element. A caller that wants both signatures writes a chain; a
+caller that wants k-of-n writes a threshold; a caller that wants a choice
+between schemes writes separate leaves or an explicit threshold leaf.
+
+===Leaf kinds and canonical Hashstone scripts===
+
+A leaf has a kind, a key slot list, and optional extension data:
 
 {| class="wikitable"
 |-
@@ -160,44 +201,46 @@ A leaf has a kind and a key list. The following kinds are defined:
 ! Definition
 ! Key count
 |-
-| single || <code>0x01</code> || one key slot checked by one check operation || 1
+| single || <code>0x01</code> || one key slot checked by one Hashstone check || 1
 |-
-| chain || <code>0x02</code> || all key slots required (AND); first n-1 checks are VERIFY checks, last is a normal check || n &ge; 2
+| chain || <code>0x02</code> || all key slots required (AND): first n-1 checks are VERIFY checks, last is a normal check || n &ge; 2
 |-
-| threshold || <code>0x03</code> || k-of-n threshold over n key slots, <code>1 &le; k &lt; n</code> ||
-  n &ge; 2
+| threshold || <code>0x03</code> || k-of-n threshold over n key slots, <code>1 &le; k &lt; n</code> || n &ge; 2
 |-
-| custom || <code>0x04</code> || extension-defined script; see [[#extensions|Extensions]] || extension-defined
+| custom || <code>0x04</code> || extension-defined Hashstone leaf script; see [[#extensions|Extensions]] || extension-defined
 |-
 | reserved || <code>0x05</code>–<code>0x7f</code> || reserved for future standard kinds || —
 |-
 | reserved || <code>0x80</code>–<code>0xff</code> || extension leaf kinds || extension-defined
 |}
 
-A single-key leaf can use any single-scheme or hybrid key type that the leaf
-dialect supports. If a leaf dialect does not support a hybrid key type (for
-example a dialect that composes separate checks with opcodes), the hybrid must
-be written as a chain or threshold leaf with separate key slots instead.
+All leaves are Hashstone tapscript leaf version <code>0xc0</code>. The three
+ordinary kinds use the following Hashstone operations, chosen by key type:
 
-'''Canonical script realization.''' Let <code>KEY(K)</code> be the key push
-encoding for key slot <code>K</code> in the chosen leaf dialect. Let
-<code>CHECK(K)</code> and <code>CHECKADD(K)</code> be the dialect's check and
-check-add operations for that key type: for example, in a general P2MR tapscript
-dialect, secp256k1 and 521r use <code>OP_CHECKSIG</code> and
-<code>OP_CHECKSIGADD</code>, while SHRINCS uses <code>OP_CHECKSHRINCS</code> and
-<code>OP_CHECKSHRINCSADD</code> (Hashstone) or the corresponding flagged-key
-operation. Let <code>CHECKVERIFY(K)</code> be the VERIFY form of
-<code>CHECK(K)</code>.
+<pre>
+CHECK(K):
+  secp256k1 or 521r: OP_CHECKSIG
+  SHRINCS:           OP_CHECKSHRINCS
+
+CHECKVERIFY(K):
+  secp256k1 or 521r: OP_CHECKSIGVERIFY
+  SHRINCS:           OP_CHECKSHRINCSVERIFY
+
+CHECKADD(K):
+  secp256k1 or 521r: OP_CHECKSIGADD
+  SHRINCS:           OP_CHECKSHRINCSADD
+
+KEY(K): the Hashstone script push of the public key for slot K
+</pre>
 
 Given keys already sorted by the key sort order, the canonical scripts are:
 
 <pre>
-single(key K0):
+single(K0):
   KEY(K0) CHECK(K0)
 
 chain(K0, ..., K_{n-1}):
   KEY(K0) CHECKVERIFY(K0)
-  KEY(K1) CHECKVERIFY(K1)
   ...
   KEY(K_{n-2}) CHECKVERIFY(K_{n-2})
   KEY(K_{n-1}) CHECK(K_{n-1})
@@ -210,28 +253,34 @@ threshold(k, K0, ..., K_{n-1}):
   push(k) OP_NUMEQUAL
 </pre>
 
-This is the ordinary BIP 342 <code>multi_a</code> shape generalized to typed
-keys. A dialect may specify an equivalent canonical script (for example a
-sorted-key hybrid form), but MUST make it a deterministic function of the
-sorted keys and MUST publish the resulting script length for cost calculation.
+The first key uses a plain check; each additional threshold key uses the
+check-add form, and the k result is compared to the threshold with
+<code>OP_NUMEQUAL</code>. This is the ordinary BIP 342 <code>multi_a</code>
+shape using Hashstone's opcode for each key's type. A mixed threshold therefore
+uses <code>OP_CHECKSIGADD</code> for secp256k1 and 521r slots and
+<code>OP_CHECKSHRINCSADD</code> for SHRINCS slots.
+
+If any key slot in a leaf is SHRINCS (and the script contains an
+<code>OP_CHECKSHRINCS*</code> opcode), the Hashstone 6,000-byte element and push
+limit applies to that script. Pure ECC leaves keep the ordinary 520-byte
+tapscript limit.
 
 '''Threshold normalization.'''
 
-* <code>threshold(n, keys...)</code> MUST be normalized to <code>chain(keys...)</code>.
+* <code>threshold(n, keys...)</code> MUST be normalized to
+  <code>chain(keys...)</code>.
 * <code>single</code> is the only representation of a one-key leaf.
 * <code>threshold(1, keys...)</code> with <code>n &ge; 2</code> is a valid
   one-of-n leaf and remains a threshold leaf; it is not equivalent to a tree of
   separate single leaves because a threshold leaf reveals all keys when spent.
-* <code>chain</code> and a single hybrid key are distinct templates. A wallet
-  MUST NOT silently rewrite one into the other; their signature messages,
-  witness element count, and privacy differ. A caller that wants separate
-  script checks uses chain; a caller that wants one combined signature element
-  uses a hybrid key.
+* A chain requiring multiple schemes and a tree of separate single-scheme leaves
+  are distinct templates; a wallet MUST NOT silently rewrite one into the
+  other. Their script, witness element count, and privacy differ.
 
 ===Composition normalization===
 
-A template is built from an abstract composition. Implementations MUST apply
-these rules before ordering and tree construction:
+A template is built from an abstract Hashstone composition. Implementations
+MUST apply these rules before ordering and tree construction:
 
 # <code>OR(A, B, ...)</code> is an unordered multiset of at least two leaf
    conditions. Its children become the leaves of the P2MR tree. Input order is
@@ -239,18 +288,16 @@ these rules before ordering and tree construction:
 # <code>SINGLE(Key)</code> becomes a single-kind leaf.
 # <code>CHAIN(Key, ...)</code> becomes a chain-kind leaf with at least two key
    slots; input key order is discarded and keys are sorted by key sort order.
+   A Hashstone script-level hybrid (for example secp256k1 AND 521r) is a chain.
 # <code>THRESHOLD(k, Key, ...)</code> becomes a threshold-kind leaf with
    <code>1 &le; k &lt; n</code> and at least two key slots; keys are sorted.
-   <code>k = n</code> becomes <code>CHAIN</code>.
-# <code>HYBRID(K1, ...)</code> inside a single leaf becomes one key slot with
-   the corresponding hybrid type mask; component order is canonicalized.
-   This form is only valid if the selected leaf dialect supports a hybrid key
-   type.
+   <code>k = n</code> becomes <code>CHAIN</code>. Mixed-type multisig is a
+   threshold.
 # A custom leaf carries its extension identifier, canonical extension data, key
    slots, and extension cost; see [[#extensions|Extensions]].
 # Duplicate leaf templates (same kind, ordered keys, threshold, extension data,
-   and resulting script) MUST be rejected. Two identical leaves add no
-   spending path and make leaf ordinals ambiguous.
+   and resulting script) MUST be rejected. Two identical leaves add no spending
+   path and make leaf ordinals ambiguous.
 # A P2MR template MUST contain at least two leaves. A one-leaf template is
    rejected because a depth-zero P2MR leaf is not executed by BIP 360's
    validation rules. A caller with only one condition must add an explicit
@@ -259,8 +306,8 @@ these rules before ordering and tree construction:
 ===Leaf spend cost and leaf ordering===
 
 Every leaf has a canonical spend cost <code>C(L)</code> in ordering bytes. It is
-computed from the canonical script and the key types, without any signature or
-randomness:
+computed from the canonical Hashstone script and key types without any
+signature or randomness:
 
 <pre>
 C(L) = len(canonical_script(L)) + satisfaction_bytes(L)
@@ -279,12 +326,12 @@ satisfaction_bytes(custom):
   extension-defined non-negative integer
 </pre>
 
-<code>S(type)</code> is the ordering size table above. A threshold leaf uses
+<code>S(type)</code> is the Hashstone key type table above. A threshold leaf uses
 the k largest signature sizes in its cost because the spender may choose any k
 keys; this is the conservative worst case. Script length is the actual length
-of the canonical script bytes produced for the chosen leaf dialect. The control
-block size is not included in <code>C(L)</code>; tree placement accounts for it
-by assigning shorter paths to lower-cost leaves.
+of the canonical Hashstone script bytes. The control block size is not included
+in <code>C(L)</code>; tree placement accounts for it by assigning shorter paths
+to lower-cost leaves.
 
 '''Canonical leaf order.''' Leaves are sorted ascending by the following tuple.
 Comparison stops at the first differing field:
@@ -294,7 +341,7 @@ Comparison stops at the first differing field:
   <code>0x03</code> threshold, <code>0x04</code> custom, then extension kinds);
 # number of key slots <code>n</code>, ascending;
 # key type sequence: the ordered key types of the leaf, compared
-  lexicographically by type rank at each position;
+  lexicographically by type code at each position;
 # threshold <code>k</code>, ascending (use <code>0</code> for single/chain,
   <code>n</code> for threshold);
 # extension identifier (for custom leaves; <code>0</code> otherwise), ascending;
@@ -314,10 +361,9 @@ unresolved placeholder keys.
 The resulting sorted list is <code>L<sub>0</sub>, L<sub>1</sub>, ...,
 L<sub>N-1</sub></code> in ascending cost. Canonical leaf ordinal
 <code>i</code> (1-based) is the position in this list; PSBT leaf selectors and
-profile tables SHOULD use these ordinals.
+Hashstone profile tables SHOULD use these ordinals.
 
-'''Ordering examples.''' Using Hashstone-style leaf version <code>0xc0</code>
-scripts and the ordering table:
+'''Ordering examples.''' Using Hashstone leaf version <code>0xc0</code> scripts:
 
 {| class="wikitable"
 |-
@@ -325,36 +371,39 @@ scripts and the ordering table:
 ! Canonical key order
 ! Canonical leaf order (ascending cost)
 |-
-| OR(single K1, single SH) || — || single K1 (C=100), single SH (C=5831)
+| OR(single secp256k1, single SHRINCS) || — ||
+  single secp256k1 (C=100), single SHRINCS (C=5831)
 |-
-| OR(single K1, single 521, single SH) || — ||
-  single K1 (100), single 521 (202), single SH (5831)
+| OR(single secp256k1, single 521r, single SHRINCS) || — ||
+  single secp256k1 (100), single 521r (202), single SHRINCS (5831)
 |-
-| OR(chain K1+521, single SH) || K1, 521 ||
-  chain K1+521 (C=302), single SH (C=5831)
+| OR(chain secp256k1+521r, single SHRINCS) || secp256k1, 521r ||
+  chain secp256k1+521r (C=302), single SHRINCS (C=5831)
 |-
-| OR(single K1, single 521, chain K1+521, single SH) || — ||
-  single K1 (100), single 521 (202), chain K1+521 (302), single SH (5831)
+| OR(single secp256k1, single 521r, chain secp256k1+521r, single SHRINCS) ||
+  — ||
+  single secp256k1 (100), single 521r (202), chain secp256k1+521r (302),
+  single SHRINCS (5831)
 |-
-| threshold 2-of-3 over {SH, 521, K1} || K1, 521, SH ||
-  one threshold leaf with keys in that order; C=6070 in the Hashstone script shape
+| OR(single SHRINCS, chain secp256k1+SHRINCS) || secp256k1, SHRINCS ||
+  single SHRINCS (C=5831), chain secp256k1+SHRINCS (C=5931)
 |-
-| single hybrid K1+SH vs single SH || — ||
-  single SH (S=5781) before single hybrid K1+SH (S=5847), subject to script length
+| threshold 2-of-3 over {SHRINCS, 521r, secp256k1} ||
+  secp256k1, 521r, SHRINCS ||
+  one threshold leaf with keys in that order; C=6070
 |-
-| hybrid key components for mask <code>0x07</code> || K1, 521, SH ||
-  canonical component order and sequential-combiner signature order
-|-
-| reserved hybrid mask <code>0x06</code> vs <code>0x01</code> ||
-  — || K1+521 (rank 3, S=200) before single SH (rank 4, S=5781)
+| chain secp256k1+521r+SHRINCS || secp256k1, 521r, SHRINCS ||
+  one chain leaf in that key order; C=6133
 |}
 
-The exact example costs assume a canonical script length: single K1 script
-length 34, single 521 length 68, single SH length 50, chain K1+521 length 102,
-and threshold 2-of-3 over K1,521,SH length 154. Other leaf dialects with
-different per-key overheads still use the same sort key; their script length
-may change the numeric cost and therefore the order, which is why script length
-is part of <code>C(L)</code>.
+The example costs use these Hashstone script lengths: single secp256k1 34,
+single 521r 68, single SHRINCS 50, chain secp256k1+521r 102, chain
+secp256k1+SHRINCS 84, chain 521r+SHRINCS 118, chain all three 152, and
+threshold 2-of-3 over secp256k1, 521r, SHRINCS 154. With the ordering table:
+single secp256k1 <code>C=100</code>, single 521r <code>C=202</code>, chain
+secp256k1+521r <code>C=302</code>, single SHRINCS <code>C=5831</code>, chain
+secp256k1+SHRINCS <code>C=5931</code>, threshold 2-of-3 <code>C=6070</code>,
+chain all three <code>C=6133</code>.
 
 ===Canonical tree construction===
 
@@ -379,10 +428,10 @@ Number the sorted leaves <code>L<sub>0</sub></code> through
   internal branch whose two children are the consecutive leaves
   <code>L<sub>a + 2(j-a)</sub></code> and
   <code>L<sub>a + 2(j-a) + 1</sub></code> at depth <code>h+1</code>.
-* Every internal branch hash is <code>hash<sub>TapBranch</sub>(min(left,right)
-  || max(left,right))</code>; leaves are <code>hash<sub>TapLeaf</sub></code> hashes
-  of the canonical leaf scripts at version <code>0xc0</code> (or the chosen P2MR
-  leaf version). The root is the hash of the top branch.
+* Every leaf is <code>hash<sub>TapLeaf</sub>(0xc0 || compact_size(len(script))
+  || script)</code>. Every internal branch hash is
+  <code>hash<sub>TapBranch</sub>(min(left,right) || max(left,right))</code>. The
+  root is the hash of the top branch.
 
 The resulting depth counts for small <code>N</code> are:
 
@@ -405,63 +454,54 @@ depth 1 and the two more expensive leaves form a depth-2 sibling pair; for
 <code>N = 5</code> the three cheapest leaves are at depth 2 and the two most
 expensive form a depth-3 pair.
 
-A P2MR control block for a leaf is the leaf version byte with its low bit set
-(<code>0xc0 | 1 = 0xc1</code> for leaf version <code>0xc0</code>, or the
-corresponding control byte for another P2MR leaf version) followed by the
-32-byte sibling hashes from the leaf's parent up to the root. BIP 341's
-sorted-branch rule means the root does not depend on left/right orientation of
-a branch, but the canonical slot assignment fixes which leaves are siblings and
-therefore fixes every control-block path.
+A Hashstone control block for a leaf is the leaf version byte with its low bit
+set (<code>0xc0 | 1 = 0xc1</code>) followed by the 32-byte sibling hashes from
+the leaf's parent up to the root. BIP 341's sorted-branch rule means the root
+does not depend on left/right orientation of a branch, but the canonical slot
+assignment fixes which leaves are siblings and therefore fixes every
+control-block path.
 
-===Hybrid and threshold orderings in detail===
+===Mixed-type and custom Hashstone orderings===
 
-'''Hybrid keys.''' A hybrid key is a single key slot whose mask combines
-schemes. Its canonical component order is ascending component rank:
+'''All combinations of key types.''' The combination table above covers every
+non-empty subset of Hashstone's three key types. For multisig leaves, keys are
+sorted before the threshold script is built, so key type rank takes precedence
+over signer input order and same-type keys use public key bytes. For OR
+compositions, each condition is a separate leaf and the leaf cost ordering
+decides which path is shorter.
 
-<pre>
-K1 (0x04) < 521 (0x02) < SH (0x01)
-</pre>
+'''Script-level hybrids.''' Hashstone does not define a combined key type or a
+combined signature encoding. A hybrid Hashstone condition is a script with
+multiple key checks: use <code>chain</code> when all checks are required, and
+<code>threshold</code> when k of n checks are required. Mixed-type chains and
+thresholds use the opcode for each key type and order their key slots by the
+key sort order. This keeps every Hashstone leaf a leaf version <code>0xc0</code>
+script and avoids a second key-type encoding.
 
-Thus the seven masks in the table above have the canonical component lists
-[K1], [521], [K1,521], [SH], [K1,SH], [521,SH], [K1,521,SH]. For a sequential
-combiner, signatures are checked and verified in the same ascending order:
-weaker/smaller components first, each stronger component covering the message
-and all previous signature bytes. A hybrid key is one satisfaction stack item;
-its ordering size <code>S</code> includes all component signatures in one
-element. If a leaf dialect has no combined-key encoding, a hybrid template is
-invalid for that dialect; use a chain leaf with separate key slots instead.
-
-'''Multisig leaves.''' A threshold leaf sorts its n key slots by the key sort
-order before building the canonical threshold script. This means a 2-of-3
-composition supplied as [SHRINCS, secp521r1, secp256k1] and one supplied as
-[secp256k1, SHRINCS, secp521r1] produce the same script and the same root:
-[secp256k1, secp521r1, SHRINCS]. A chain leaf (AND) uses the same key sort
-order. Threshold cost uses the k largest key ordering sizes, so a multisig
-leaf's cost is independent of which k keys are chosen at spend time.
-
-'''Custom script orderings.''' A chain or hybrid may not fit a custom protocol.
-[[#extensions|Extensions]] supply a canonical script encoder and a
-non-negative cost function; their leaves participate in the same sorted tree
-builder.
+'''Custom script orderings.''' A chain, threshold, or OR of ordinary leaves may
+not fit a custom protocol. [[#extensions|Extensions]] supply a canonical
+Hashstone script encoder and a non-negative cost function; their leaves
+participate in the same sorted tree builder.
 
 ===Extensions===
 
-Custom leaves and custom tree policy are handled by two extension points.
-Extensions are application-layer registrations identified by a one-byte
-identifier; unknown identifiers MUST be rejected (not guessed or ignored)
-before an address is derived or signed.
-
-'''Leaf extensions.''' A custom leaf (kind <code>0x04</code>, or a future
-kind in <code>0x80</code>–<code>0xff</code>) carries an extension identifier
+Custom Hashstone leaves are registered by a one-byte extension identifier;
+unknown identifiers MUST be rejected (not guessed or ignored) before an address
+is derived or signed. A custom leaf (kind <code>0x04</code>, or a future kind in
+<code>0x80</code>–<code>0xff</code>) carries an extension identifier
 <code>ext_id</code> (1 byte, non-zero), canonical extension data
 <code>ext_data</code> (length-prefixed bytes), and a key-slot list. The
-extension registration MUST define:
+extensions use only Hashstone leaf version <code>0xc0</code> scripts and the
+three Hashstone key types; they do not introduce new signature schemes or
+combined key types.
+
+The extension registration MUST define:
 
 * a deterministic canonical script encoder taking the sorted key slots and
   <code>ext_data</code>;
 * a deterministic non-negative <code>satisfaction_bytes</code> cost function;
-* the canonical ordering of any key slots (by default, the base key sort order
-  above applies);
+* the canonical ordering of any key slots (by default, the key sort order above
+  applies);
 * the allowed values of <code>ext_data</code> and its canonical byte encoding;
 * whether duplicate keys are forbidden (they remain forbidden by default).
 
@@ -470,46 +510,45 @@ A custom leaf participates in the leaf sort tuple using its kind,
 script bytes. Two custom leaves with the same final sort tuple are duplicates
 and are rejected.
 
-Example: a CSV/CLTV timelock-escrow leaf with one key and a locktime in
-<code>ext_data</code> is encoded by its extension, gets a script length that
+Example: a CSV/CLTV timelock-escrow leaf with one Hashstone key and a locktime
+in <code>ext_data</code> is encoded by its extension, gets a script length that
 includes the timelock opcode and data, and is sorted by its resulting
 <code>C(L)</code>. Relative to a plain single-key spend of the same key type it
 is more expensive because its script is longer, so it goes to a deeper slot
 when enough cheaper leaves exist.
 
-'''Tree ordering extensions.''' A tree-level extension (kind range reserved
-for extensions) may define additional leaf kinds, key types, or a total order
-over its own custom leaf templates. It MUST preserve the properties of this
-BIP:
+A tree-level extension may define additional Hashstone leaf kinds or a total
+order over its own custom leaf templates. It MUST preserve the properties of
+this BIP:
 
 * the order must be a total deterministic order, independent of input order,
   randomness, wall-clock time, and public key resolution order;
 * cheaper leaves must not be placed deeper than more expensive leaves when the
   extension's own costs are compared;
 * every extension leaf still has a non-negative cost in the same units as
-  <code>S</code> and a canonical script;
+  <code>S</code> and a canonical Hashstone script;
 * unregistered extension data MUST cause the whole template to be rejected,
   with no fallback ordering.
 
-===Interaction with address-indexed PSBTs and profiles===
+===Interaction with Hashstone address-indexed PSBTs===
 
-This BIP supplies the canonical leaf ordinals used by companion watch-export and
-PSBT documents. A profile in a companion document is a canonical template
-composition. A PSBT leaf selector (<code>PSBT_IN_P2MR_SPEND_PATH</code> or the
-equivalent profile field) selects the canonical ordinal of a leaf, or a
-semantic leaf class when the profile defines one. If an earlier profile listed
-leaves in a different order, the canonical order in this BIP takes precedence
-for template identity, root construction, and selector numbering; for a
-two-leaf tree the root is unchanged because BIP 341 sorts branch children, but
-ordinal values must be re-mapped to the canonical sorted list.
+This BIP supplies the canonical leaf ordinals used by the Hashstone watch-only
+export and address-indexed PSBT document. A Hashstone profile is a canonical
+template composition. A PSBT leaf selector selects the canonical ordinal of a
+Hashstone leaf, or a semantic leaf class when the profile defines one. If an
+earlier profile listed leaves in a different order, the canonical order in this
+BIP takes precedence for template identity, root construction, and selector
+numbering; for a two-leaf tree the root is unchanged because BIP 341 sorts
+branch children, but ordinal values must be re-mapped to the canonical sorted
+list.
 
-A watch record's profile identifier identifies a canonical template composition
-and its key-type-to-slot assignment. A device with the seed and index derives
-the concrete key material for each slot, resolves the key sort tie-breakers,
-sorts the leaves, builds the tree, and can verify the resulting root against the
-address/index record. The wallet does not need to know concrete leaf scripts or
-public keys; it uses the profile's canonical ordinals for PSBT path selection
-and continues to query balances by scriptPubKey.
+A watch record's profile identifier identifies a canonical Hashstone template
+composition and its key-type-to-slot assignment. A device with the seed and
+index derives the concrete key material for each slot, resolves the key sort
+tie-breakers, sorts the leaves, builds the tree, and can verify the resulting
+root against the address/index record. The wallet does not need to know
+concrete leaf scripts or public keys; it uses canonical ordinals for PSBT path
+selection and continues to query balances by scriptPubKey.
 
 ==Test Vectors==
 
@@ -534,8 +573,8 @@ root    = hash_TapBranch(H(L0) || H(pair))
         = 1fd6fb5f8359e5ab269b10c66ee1c62f523fdda3ae5e5c98327f3807e31ab3fb
 </pre>
 
-With leaf version <code>0xc0</code> (control byte <code>0xc1</code>), the
-control blocks are:
+With Hashstone leaf version <code>0xc0</code> (control byte <code>0xc1</code>),
+the control blocks are:
 
 <pre>
 control(L0) = c1 || H(pair)
@@ -548,37 +587,43 @@ control(L2) = c1 || H(L1) || H(L0)
 
 ===Composition and ordering vector===
 
-Using the Hashstone-style script lengths and the ordering table:
+Using the Hashstone script lengths and the ordering table:
 
 <pre>
-L0 = single K1                    script 34 + sat 66   => C = 100
-L1 = single 521                   script 68 + sat 134  => C = 202
-L2 = chain  K1+521                script 102 + sat 200 => C = 302
-L3 = single SH                    script 50 + sat 5781 => C = 5831
-L4 = threshold 2-of-3 K1,521,SH   script 154 + sat 5916 => C = 6070
+L0 = single secp256k1              script 34 + sat 66   => C = 100
+L1 = single 521r                   script 68 + sat 134  => C = 202
+L2 = chain  secp256k1+521r         script 102 + sat 200 => C = 302
+L3 = single SHRINCS                script 50 + sat 5781 => C = 5831
+L4 = chain  secp256k1+SHRINCS      script 84 + sat 5847 => C = 5931
+L5 = threshold 2-of-3 K1,521r,SH   script 154 + sat 5916 => C = 6070
+L6 = chain  secp256k1+521r+SHRINCS script 152 + sat 5981 => C = 6133
 </pre>
 
-For <code>OR(single K1, single 521, single SH)</code>, the sorted order is L0
-(K1), L1 (521), L3 (SH). With N = 3 the canonical tree places K1 at depth 1
-and pairs 521 with SH at depth 2. For the four-leaf composition, the sorted
-order is L0, L1, L2, L3 and all four leaves are at depth 2. For the 2-of-3
-threshold, the input key list [SH, 521, K1] sorts to [K1, 521, SH]; the script
-is the canonical threshold script with K1 first, 521 second, SH third, and
-<code>C = 6070</code> (worst-case signatures are SH and 521, plus one empty
-element).
+For <code>OR(single secp256k1, single 521r, single SHRINCS)</code>, the sorted
+order is L0 (secp256k1), L1 (521r), L3 (SHRINCS). With N = 3 the canonical tree
+places secp256k1 at depth 1 and pairs 521r with SHRINCS at depth 2. For the
+four-leaf composition, the sorted order is L0, L1, L2, L3 and all four leaves
+are at depth 2. For the 2-of-3 threshold, the input key list [SHRINCS, 521r,
+secp256k1] sorts to [secp256k1, 521r, SHRINCS]; the script is the canonical
+threshold script with secp256k1 first, 521r second, SHRINCS third, and
+<code>C = 6070</code>.
 
-===Key and hybrid ordering vector===
+===Key ordering vector===
 
 <pre>
-Keys supplied:  [SHRINCS 48-byte key, secp521r1 66-byte key, secp256k1 32-byte key]
-Canonical order: secp256k1, secp521r1, SHRINCS
+Keys supplied:   [SHRINCS 48-byte key, 521r 66-byte key, secp256k1 32-byte key]
+Canonical order: secp256k1, 521r, SHRINCS
 
 Same-type tie-break:
-  k1 key A = 32-byte x-only key 0x...02
-  k1 key B = 32-byte x-only key 0x...01
+  32-byte x-only secp256k1 key A = ...02
+  32-byte x-only secp256k1 key B = ...01
   Canonical order: B before A (lexicographic ascending public key bytes).
 
-Hybrid mask 0x07 components canonical order: [K1, 521, SH].
+Mixed chain secp256k1+521r script order:
+  <push 32-byte key> OP_CHECKSIGVERIFY <push 66-byte key> OP_CHECKSIG
+
+Mixed chain secp256k1+SHRINCS script order:
+  <push 32-byte key> OP_CHECKSIGVERIFY <push 48-byte key> OP_CHECKSHRINCS
 </pre>
 
 ==Rationale==
@@ -586,25 +631,23 @@ Hybrid mask 0x07 components canonical order: [K1, 521, SH].
 '''Order by cost, not by caller order.''' A script tree is a commitment, so
 changing leaf order changes control blocks, roots, and addresses. Sorting by a
 canonical cost makes the result independent of how a wallet serializes its
-configuration and gives the cheapest spend paths the shortest control blocks.
-The canonical complete-tree construction is simple to implement, gives a unique
-topology for every leaf count, and keeps leaf depths within one level of each
-other.
+configuration and gives the cheapest Hashstone spend paths the shortest control
+blocks. The canonical complete-tree construction is simple to implement, gives
+a unique topology for every leaf count, and keeps leaf depths within one level
+of each other.
 
-'''Type rank before raw key bytes.''' Different signature schemes have very
+'''Type rank before raw key bytes.''' Hashstone's three key types have very
 different witness sizes. Ordering by type rank keeps a secp256k1 key ahead of a
-SHRINCS key in a multisig script and gives stable templates when key bytes are
-filled later. Same-type ties use public key bytes so typical multisig
-compositions match the familiar sortedmulti behavior and remain independent of
-the order in which cosigners are listed.
+521r or SHRINCS key in a mixed script and gives stable templates when key bytes
+are filled later. Same-type ties use public key bytes so typical multisig
+compositions match familiar sortedmulti behavior and remain independent of the
+order in which cosigners are listed.
 
-'''Hybrid keys are one slot, chains are many.''' A hybrid key commits several
-schemes in one combined signature element and uses a sequential combiner; a
-chain of checks uses separate witness elements. Their scripts, signature
-messages, and witness sizes differ, so they are distinct leaf templates. The
-component order inside a hybrid is fixed by ascending scheme rank, matching the
-weakest-first verification order of sequential combiners and removing any
-ambiguity when a hybrid key type is resolved from a set of schemes.
+'''No hybrid key type in Hashstone.''' Hashstone combines schemes through
+ordinary script and leaves. A combined condition is a chain or a threshold leaf
+with multiple Hashstone key slots; its key order is the same type-and-key order
+used everywhere else. This avoids introducing combined key encodings or
+combined signature elements that are not part of Hashstone.
 
 '''Threshold normalization and duplicate rejection.''' A k=n threshold leaf is
 just an AND chain, so treating it as a chain removes one source of duplicate
@@ -612,22 +655,23 @@ representations. Duplicate identical leaves and duplicate key material inside a
 leaf add no authority and would make canonical leaf ordinals or script
 semantics ambiguous; rejecting them keeps template identity sound.
 
-'''Extensions stay canonical.''' Custom scripts (timelocks, hash locks, vaults,
-tapscript logic) need to participate in the same ordering. Requiring every
-extension to supply a deterministic script encoder, a non-negative cost, and a
-total order preserves the cheapest-shallow rule and lets future leaf kinds use
-the same tree builder without changing this BIP.
+'''Extensions stay canonical.''' Custom Hashstone scripts (timelocks, hash
+locks, vaults, tapscript logic) need to participate in the same ordering.
+Requiring every extension to supply a deterministic script encoder, a
+non-negative cost, and a total order preserves the cheapest-shallow rule and
+lets future Hashstone leaf kinds use the same tree builder without changing
+this BIP.
 
 ==Backward Compatibility==
 
-This BIP is an application-layer ordering convention for P2MR script trees. It
-does not change BIP 360 output validation, BIP 341/342 leaf hashing, or any
-consensus opcode. Existing two-leaf P2MR trees have the same root regardless of
-which leaf is called first because BIP 341 sorts branch children; profiles and
-PSBT ordinal selectors must use the canonical sorted leaf list. Existing
-wallets that do not implement this ordering may still spend outputs if they
-know the scripts; they simply cannot reconstruct a canonical template from a
-profile and index without the rules here.
+This BIP is an application-layer ordering convention for Hashstone P2MR script
+trees. It does not change BIP 360 output validation, BIP 341/342 leaf hashing,
+or any Hashstone consensus opcode. Existing two-leaf P2MR trees have the same
+root regardless of which leaf is called first because BIP 341 sorts branch
+children; profiles and PSBT ordinal selectors must use the canonical sorted leaf
+list. Existing wallets that do not implement this ordering may still spend
+outputs if they know the scripts; they simply cannot reconstruct a canonical
+Hashstone template from a profile and index without the rules here.
 
 ==Security Considerations==
 
@@ -639,20 +683,26 @@ the final same-type tie-breaker, and identical key material in one leaf is
 rejected.
 
 '''Cost is an ordering constant, not a security proof.''' The ordering sizes
-in this BIP are fixed to keep ordering stable across small signature-length
-differences. A wallet computing fees must use the actual maximum witness size
-for the selected leaf and signature scheme, including SHRINCS stateful versus
-stateless sizes and control-block depth. Do not use the ordering table as a fee
-estimator.
+in this BIP are fixed to keep ordering stable across signature-length details.
+A wallet computing fees must use the actual maximum witness size for the
+selected Hashstone leaf, including SHRINCS stateful versus stateless sizes and
+control-block depth. Do not use the ordering table as a fee estimator.
+
+'''Hashstone pre-activation hazards.''' Before Hashstone activates, a P2MR
+witness version 2 output is anyone-can-spend, an
+<code>OP_CHECKSHRINCS*</code> opcode is an <code>OP_SUCCESSx</code> that
+succeeds without verification, and a 66-byte 521r key in
+<code>OP_CHECKSIG*</code> is an unknown key type that any non-empty signature
+passes. Wallets and devices MUST NOT use any ordered Hashstone template until
+P2MR and the Hashstone opcode and key rules are active on the network.
 
 '''Weakest leaf and hidden sibling.''' Ordering changes only depths and
-control-block paths. Spending a leaf still reveals that leaf script and its
-public keys to anyone who sees the transaction, while the sibling appears only
-as a hash. A cheap ECC leaf in a short path is still an ECC spending path; a
-user who needs post-quantum protection must select the SHRINCS leaf, and no
-ordering guarantees that the ECC leaf script stays hidden after it is spent or
-exported. The ordering does not hide which leaf a wallet prefers; it only
-determines deterministic tree placement.
+control-block paths. Spending a leaf still reveals that Hashstone leaf script
+and its public keys to anyone who sees the transaction, while the sibling
+appears only as a hash. A cheap ECC leaf in a short path is still an ECC
+spending path; a user who needs post-quantum protection must select the SHRINCS
+leaf, and no ordering guarantees that the ECC leaf script stays hidden after it
+is spent or exported.
 
 '''Extension safety.''' An extension controls script bytes and cost. An
 extension with a dishonest cost can cause its leaves to occupy shallower slots;
@@ -660,39 +710,37 @@ it cannot change BIP 341 hashing, but wallets should only use registered,
 audited extensions. Unknown extension IDs must fail closed so an attacker
 cannot force a non-canonical tree or selector interpretation.
 
-'''No consensus authority.''' The tree template ordering is not enforced by
+'''No consensus authority.''' Tree template ordering is not enforced by
 consensus; a device verifies the final root against the address and may refuse
-a template that does not match its policy. This BIP makes wallet and device
-reconstruction agree, not that all users choose the same spending policy.
+a template that does not match its policy. This BIP makes Hashstone wallet and
+device reconstruction agree, not that all users choose the same spending
+policy.
 
 ==Reference Implementation==
 
 No complete reference implementation of this BIP exists at the time of
-writing. The tree hashing and control-block rules are those of BIP 341/BIP 360.
-Companion implementations should expose a template normalizer, key comparator,
-leaf cost function, and the complete-tree builder specified above, and should
-include unit vectors for two-, three-, four-, and five-leaf trees and mixed
-hybrid/threshold compositions.
+writing. The tree hashing and control-block rules are those of BIP 341/BIP 360,
+and the leaf checking rules are those of Hashstone. Implementations should
+expose a Hashstone template normalizer, key comparator, leaf cost function, and
+the complete-tree builder specified above, and should include unit vectors for
+two-, three-, four-, and five-leaf trees and mixed-type chain/threshold
+compositions.
 
 ==Acknowledgements==
 
-Thanks to the authors of BIP 360 for P2MR, and to the Hashstone, Hashcover,
-P2MR-PQC, and Waystone authors for the key type masks, hybrid combinations, and
-script composition rules this ordering coordinates.
+Thanks to the authors of BIP 360 for P2MR and to the Hashstone authors for the
+P2MR + SHRINCS + 521r design.
 
 ==References==
 
+* [https://delvingbitcoin.org/t/hashstone-hashcover-p-521/3835 Hashstone on Delving Bitcoin]
+* [https://hashstone.org/ Hashstone: safeguarding Bitcoin from an ECC break]
 * [[bip-0360.mediawiki|BIP 360]]: Pay-to-Merkle-Root (P2MR)
 * [[bip-0340.mediawiki|BIP 340]]: Schnorr Signatures for secp256k1
 * [[bip-0341.mediawiki|BIP 341]]: Taproot: SegWit version 1 spending rules
 * [[bip-0342.mediawiki|BIP 342]]: Validation of Taproot Scripts
-* [https://delvingbitcoin.org/t/hashstone-hashcover-p-521/3835 Hashstone on Delving Bitcoin]
-* [https://delvingbitcoin.org/t/hashcover-safeguard-ecc-break-with-mimimal-change/3559 Hashcover on Delving Bitcoin]
-* [https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789 Waystone on Delving Bitcoin]
-* [https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338 Design for a Bitcoin cryptography upgrade]
 * [https://github.com/SHRINCS/shrincs-bip SHRINCS draft]
-* [https://github.com/pqc-workgroup/CHECKSIGMUX CHECKSIGMUX]
 
 ==Changelog==
 
-* 2026-12-19: Initial draft.
+* 2026-12-19: Initial Hashstone-only draft.
