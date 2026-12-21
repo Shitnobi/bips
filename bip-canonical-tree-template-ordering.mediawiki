@@ -733,7 +733,7 @@ P2MR + SHRINCS + 521r design.
 
 ==References==
 
-* [https://delvingbitcoin.org/t/hashstone-hashcover-p-521/3835 Hashstone on Delving Bitcoin]
+* [https://delvingbitcoin.org/t/3835 Hashstone on Delving Bitcoin]
 * [https://hashstone.org/ Hashstone: safeguarding Bitcoin from an ECC break]
 * [[bip-0360.mediawiki|BIP 360]]: Pay-to-Merkle-Root (P2MR)
 * [[bip-0340.mediawiki|BIP 340]]: Schnorr Signatures for secp256k1
